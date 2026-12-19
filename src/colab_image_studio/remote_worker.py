@@ -624,6 +624,37 @@ def _select_pipeline_class_name(spec: Dict[str, Any], mode: str) -> str:
     return spec["pipeline_class"]
 
 
+def _ensure_disk_headroom(min_free_gb: float = 65.0, keep_substr: str = "") -> None:
+    """Prune oldest Hugging Face hub model caches when Colab VM free disk runs low."""
+    target = "/content" if os.path.isdir("/content") else "."
+    try:
+        free_gb = shutil.disk_usage(target).free / (1024**3)
+    except Exception:
+        return
+    if free_gb >= min_free_gb:
+        return
+    hub_dir = Path(os.environ.get("HF_HUB_CACHE") or (Path.home() / ".cache" / "huggingface" / "hub"))
+    if not hub_dir.is_dir():
+        return
+    candidates = [
+        p for p in hub_dir.glob("models--*")
+        if not (keep_substr and keep_substr.lower() in p.name.lower())
+    ]
+    candidates.sort(key=lambda p: p.stat().st_mtime)
+    for victim in candidates:
+        try:
+            print(
+                f"[image-worker] Low disk ({free_gb:.1f} GB free < {min_free_gb:.0f} GB); pruning cached weights: {victim}",
+                flush=True,
+            )
+            shutil.rmtree(victim, ignore_errors=True)
+            free_gb = shutil.disk_usage(target).free / (1024**3)
+            if free_gb >= min_free_gb:
+                break
+        except Exception:
+            continue
+
+
 def _load_diffusers_pipeline(
     *,
     model_key: str,
@@ -716,6 +747,7 @@ def _load_diffusers_pipeline(
         load_kwargs["tokenizer_4"] = PreTrainedTokenizerFast.from_pretrained(llama_repo, **tok4_kw)
         load_kwargs["text_encoder_4"] = LlamaForCausalLM.from_pretrained(llama_repo, **enc4_kw)
 
+    _ensure_disk_headroom(min_free_gb=65.0, keep_substr=repo_id.replace("/", "--"))
     print(f"[image-worker] Loading {cls_name} from {repo_id} (dtype={dtype_label}, offload={offload}, quant={quant})...", flush=True)
     pipe = pipe_cls.from_pretrained(repo_id, **load_kwargs)
 

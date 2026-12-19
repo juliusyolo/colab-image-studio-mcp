@@ -6,13 +6,13 @@ from typing import Any, Dict, List, Optional, Tuple
 
 IMAGE_MODELS: Dict[str, Dict[str, Any]] = {
     "flux-1-schnell": {
-        "name": "FLUX.1-schnell (12B Fast, Ungated)",
+        "name": "FLUX.1-schnell (12B Fast, 4-Step)",
         "family": "flux1",
         "repo_id": "black-forest-labs/FLUX.1-schnell",
         "pipeline_class": "FluxPipeline",
         "modes": ["t2i", "i2i"],
-        "gated": False,
-        "license": "Apache-2.0",
+        "gated": True,
+        "license": "Apache-2.0 (HF gated repo)",
         "recommended_gpus": ["L4", "A100", "H100", "T4"],
         "default_width": 1024,
         "default_height": 1024,
@@ -21,7 +21,7 @@ IMAGE_MODELS: Dict[str, Dict[str, Any]] = {
         "default_max_seq_len": 256,
         "res_divisor": 16,
         "prefer_bf16": True,
-        "summary": "4-step Apache-2.0 ungated FLUX.1 photorealistic T2I & I2I workhorse.",
+        "summary": "4-step Apache-2.0 FLUX.1 photorealistic T2I & I2I workhorse (requires HF license acceptance).",
     },
     "flux-1-dev": {
         "name": "FLUX.1-dev (12B Flagship Quality)",
@@ -288,7 +288,7 @@ IMAGE_MODELS: Dict[str, Dict[str, Any]] = {
 }
 
 VALID_IMAGE_MODELS = tuple(IMAGE_MODELS.keys())
-DEFAULT_IMAGE_MODEL = "flux-1-schnell"
+DEFAULT_IMAGE_MODEL = "z-image-turbo"
 
 _ALIASES = {
     "flux": "flux-1-schnell",

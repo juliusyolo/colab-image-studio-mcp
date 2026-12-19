@@ -16,6 +16,7 @@ from typing import Any, Dict, List, Optional, TextIO
 from . import __version__
 from .client import ColabImageClient, ColabImageError
 from .config import ImageStudioConfig, load_config
+from .jobs import cancel_job, get_job_status, start_background_job
 from .models import ASPECT_RATIO_PRESETS, VALID_IMAGE_MODELS
 
 SERVER_NAME = "colab-image-studio-mcp"
@@ -32,9 +33,21 @@ SERVER_INSTRUCTIONS = (
     "- Any custom Diffusers image repo via `model='custom'` + `model_id`.\n\n"
     "Workflow:\n"
     "1. Call `image_list_models` to inspect available models, modes, and defaults, or `image_doctor` to check Colab auth & CU balance.\n"
-    "2. Call `image_generate` with `prompt` (and optional `model`, `ref_image`/`ref_images`, `mask_image`, `strength`, `aspect_ratio`, `steps`, `guidance_scale`, `true_cfg_scale`, `scheduler`, `lora_path`, `num_images`, etc.).\n"
-    "3. Always call `image_stop_session` when finished to stop Google Colab Compute Units billing."
+    "2. Call `image_generate` (or `image_start_session`) with `prompt` and model params. Long downloads/inference run in a detached background job and return early within `wait_seconds` (default 18s) with `job_id`.\n"
+    "3. If `status == 'running'`, poll `image_job_status(job_id=..., wait_seconds=60)` until `status == 'completed'`.\n"
+    "4. Always call `image_stop_session` when finished to stop Google Colab Compute Units billing."
 )
+
+_MAX_MCP_WAIT_SECONDS = 540.0
+
+
+def _clamp_wait(raw: Any, default: float = 18.0) -> float:
+    if raw is None:
+        return default
+    try:
+        return max(0.0, min(_MAX_MCP_WAIT_SECONDS, float(raw)))
+    except Exception:
+        return default
 
 _MODEL_ENUM = list(VALID_IMAGE_MODELS)
 _GPU_ENUM = ["AUTO", "H100", "A100", "L4", "G4", "T4", "CPU"]
@@ -99,6 +112,7 @@ TOOL_DEFINITIONS: List[Dict[str, Any]] = [
                 "dtype": {"type": "string", "enum": ["auto", "bfloat16", "float16"]},
                 "warmup": {"type": "boolean"},
                 "force_recreate": {"type": "boolean"},
+                "wait_seconds": {"type": "number", "minimum": 0, "maximum": 540, "description": "Max seconds to wait before returning running job_id (default 18s)."},
             },
             "additionalProperties": False,
         },
@@ -158,8 +172,33 @@ TOOL_DEFINITIONS: List[Dict[str, Any]] = [
                 "extra_params": {"type": "object", "description": "Additional pipeline-specific kwargs forwarded to the model (e.g. `llama_repo_id` for HiDream)."},
                 "reload_model": {"type": "boolean", "description": "Force reloading cached model weights."},
                 "stop_after": {"type": "boolean", "description": "Immediately stop Colab VM after download to stop billing."},
+                "wait_seconds": {"type": "number", "minimum": 0, "maximum": 540, "description": "Max seconds to wait before returning running job_id (default 18s)."},
             },
             "required": ["prompt"],
+            "additionalProperties": False,
+        },
+        "annotations": {"readOnlyHint": False},
+    },
+    {
+        "name": "image_job_status",
+        "description": "Poll a running background image_start_session or image_generate job (waiting up to wait_seconds) or list recent jobs if job_id is omitted.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "job_id": {"type": "string", "description": "Background job ID returned by image_start_session or image_generate."},
+                "wait_seconds": {"type": "number", "minimum": 0, "maximum": 540, "description": "Max seconds to wait before returning status & log_tail."},
+            },
+            "additionalProperties": False,
+        },
+        "annotations": {"readOnlyHint": True},
+    },
+    {
+        "name": "image_job_cancel",
+        "description": "Cancel a running local background image job process by job_id.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {"job_id": {"type": "string"}},
+            "required": ["job_id"],
             "additionalProperties": False,
         },
         "annotations": {"readOnlyHint": False},
@@ -227,17 +266,21 @@ class ImageStudioMcpServer:
                     for k in ("model_id", "model_dir", "offload_mode", "quantization", "dtype")
                     if k in arguments and arguments[k] is not None
                 }
-                return self._ok(
-                    self.client.start_session(
-                        session_name=arguments.get("session_name"),
-                        gpu=arguments.get("gpu"),
-                        high_mem=arguments.get("high_mem"),
-                        warmup=bool(arguments.get("warmup", False)),
-                        model=arguments.get("model"),
-                        params=extra,
-                        force_recreate=bool(arguments.get("force_recreate", False)),
-                    )
+                res = start_background_job(
+                    self.client.config,
+                    action="start_session",
+                    kwargs={
+                        "session_name": arguments.get("session_name"),
+                        "gpu": arguments.get("gpu"),
+                        "high_mem": arguments.get("high_mem"),
+                        "warmup": bool(arguments.get("warmup", False)),
+                        "model": arguments.get("model"),
+                        "params": extra,
+                        "force_recreate": bool(arguments.get("force_recreate", False)),
+                    },
+                    wait_seconds=_clamp_wait(arguments.get("wait_seconds"), default=18.0),
                 )
+                return self._ok(res, is_error=not res.get("ok", False))
             if name == "image_generate":
                 prompt = arguments.get("prompt")
                 if not isinstance(prompt, str) or not prompt.strip():
@@ -247,22 +290,39 @@ class ImageStudioMcpServer:
                     for k in _GEN_PARAM_KEYS
                     if k in arguments and arguments[k] is not None
                 }
-                return self._ok(
-                    self.client.generate(
-                        prompt=prompt,
-                        model=arguments.get("model"),
-                        ref_image=arguments.get("ref_image"),
-                        ref_images=arguments.get("ref_images"),
-                        mask_image=arguments.get("mask_image"),
-                        output_dir=arguments.get("output_dir"),
-                        output_name=arguments.get("output_name"),
-                        session_name=arguments.get("session_name"),
-                        gpu=arguments.get("gpu"),
-                        params=params,
-                        reload_model=bool(arguments.get("reload_model", False)),
-                        stop_after=bool(arguments.get("stop_after", False)),
-                    )
+                res = start_background_job(
+                    self.client.config,
+                    action="generate",
+                    kwargs={
+                        "prompt": prompt,
+                        "model": arguments.get("model"),
+                        "ref_image": arguments.get("ref_image"),
+                        "ref_images": arguments.get("ref_images"),
+                        "mask_image": arguments.get("mask_image"),
+                        "output_dir": arguments.get("output_dir"),
+                        "output_name": arguments.get("output_name"),
+                        "session_name": arguments.get("session_name"),
+                        "gpu": arguments.get("gpu"),
+                        "params": params,
+                        "reload_model": bool(arguments.get("reload_model", False)),
+                        "stop_after": bool(arguments.get("stop_after", False)),
+                    },
+                    wait_seconds=_clamp_wait(arguments.get("wait_seconds"), default=18.0),
                 )
+                return self._ok(res, is_error=not res.get("ok", False))
+            if name == "image_job_status":
+                res = get_job_status(
+                    self.client.config,
+                    job_id=arguments.get("job_id"),
+                    wait_seconds=_clamp_wait(arguments.get("wait_seconds"), default=18.0 if arguments.get("job_id") else 0.0),
+                )
+                return self._ok(res, is_error=not res.get("ok", False))
+            if name == "image_job_cancel":
+                jid = arguments.get("job_id")
+                if not isinstance(jid, str) or not jid.strip():
+                    return self._err("Missing required string parameter: job_id")
+                res = cancel_job(self.client.config, job_id=jid)
+                return self._ok(res, is_error=not res.get("ok", False))
             if name == "image_restart_kernel":
                 return self._ok(self.client.restart_kernel(arguments.get("session_name")))
             if name == "image_stop_session":

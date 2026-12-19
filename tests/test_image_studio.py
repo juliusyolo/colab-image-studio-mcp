@@ -172,7 +172,7 @@ class ImageStudioUnitTests(unittest.TestCase):
     def test_all_16_presets_and_aliases(self) -> None:
         self.assertEqual(len(IMAGE_MODELS), 16)
         self.assertEqual(set(IMAGE_MODELS.keys()), set(remote_worker.MODEL_SPECS.keys()))
-        self.assertEqual(normalize_image_model(None), "flux-1-schnell")
+        self.assertEqual(normalize_image_model(None), "z-image-turbo")
         self.assertEqual(normalize_image_model("flux"), "flux-1-schnell")
         self.assertEqual(normalize_image_model("kontext"), "flux-1-kontext-dev")
         self.assertEqual(normalize_image_model("flux2"), "flux-2-dev")
@@ -205,7 +205,7 @@ class ImageStudioUnitTests(unittest.TestCase):
             os.environ["COLAB_HIGH_MEM"] = "{{config.highMem}}"
             cfg = load_config()
             self.assertEqual(cfg.gpu, "AUTO")
-            self.assertEqual(cfg.default_model, "flux-1-schnell")
+            self.assertEqual(cfg.default_model, "z-image-turbo")
             self.assertTrue(cfg.high_mem)
         finally:
             os.environ.clear()
@@ -331,8 +331,10 @@ class ImageStudioIntegrationTests(unittest.TestCase):
 
         listed = self.server.handle_message({"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}})
         names = [t["name"] for t in listed["result"]["tools"]]
-        self.assertEqual(len(names), 8)
+        self.assertEqual(len(names), 10)
         self.assertIn("image_generate", names)
+        self.assertIn("image_job_status", names)
+        self.assertIn("image_job_cancel", names)
 
         for idx, (tool, args) in enumerate(
             [
