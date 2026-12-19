@@ -1,0 +1,64 @@
+[build-system]
+requires = ["hatchling>=1.25.0"]
+build-backend = "hatchling.build"
+
+[project]
+name = "colab-image-studio-mcp"
+version = "1.0.0"
+description = "Universal cross-platform MCP server & CLI for open-source AI image generation & editing on Google Colab GPUs (FLUX.1/FLUX.2/Kontext, Qwen-Image/Edit, Z-Image-Turbo, SD 3.5, SDXL, HiDream-I1, and any Diffusers model)."
+readme = "README.md"
+license = "MIT"
+requires-python = ">=3.12"
+authors = [
+  { name = "Julius", email = "julius@users.noreply.github.com" },
+]
+keywords = [
+  "mcp",
+  "avemo",
+  "google-colab",
+  "image-generation",
+  "flux",
+  "qwen-image",
+  "z-image",
+  "stable-diffusion-3.5",
+  "sdxl",
+  "hidream",
+  "diffusers",
+  "t2i",
+  "i2i",
+]
+classifiers = [
+  "Development Status :: 4 - Beta",
+  "Intended Audience :: Developers",
+  "License :: OSI Approved :: MIT License",
+  "Operating System :: OS Independent",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3.12",
+  "Programming Language :: Python :: 3.13",
+  "Topic :: Multimedia :: Graphics",
+  "Topic :: Scientific/Engineering :: Artificial Intelligence",
+]
+dependencies = [
+  "google-colab-cli>=0.8.0",
+]
+
+[project.urls]
+Homepage = "https://github.com/juliusyolo/colab-image-studio-mcp"
+Repository = "https://github.com/juliusyolo/colab-image-studio-mcp"
+Issues = "https://github.com/juliusyolo/colab-image-studio-mcp/issues"
+
+[project.scripts]
+colab-image-studio-mcp = "colab_image_studio.mcp_server:main"
+colab-image-studio = "colab_image_studio.cli:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/colab_image_studio"]
+
+[tool.hatch.build.targets.sdist]
+include = [
+  "/src",
+  "/tests",
+  "/README.md",
+  "/LICENSE",
+  "/manifest.avemo.json",
+]
