@@ -16,6 +16,7 @@ from __future__ import annotations
 import builtins
 import gc
 import importlib
+import importlib.metadata
 import importlib.util
 import inspect
 import json
@@ -41,7 +42,7 @@ DIFFUSERS_IMAGE_PIP_DEPS = [
     "hf_xet>=1.0.0",
     "safetensors>=0.4.5",
     "sentencepiece>=0.2.0",
-    "protobuf>=4.25.0",
+    "protobuf>=7.36.1",
     "peft>=0.14.0",
     "pillow>=10.0.0",
     "einops>=0.8.0",
@@ -331,11 +332,18 @@ def _ensure_diffusers_deps(*, need_bnb: bool = False, required_class: Optional[s
     if not state["base"]:
         missing = any(
             importlib.util.find_spec(pkg) is None
-            for pkg in ("accelerate", "diffusers", "peft", "PIL", "safetensors", "transformers", "sentencepiece")
+            for pkg in ("accelerate", "diffusers", "peft", "PIL", "safetensors", "transformers", "sentencepiece", "google.protobuf")
         )
+        if not missing:
+            try:
+                pb_parts = tuple(int("".join(c for c in p if c.isdigit()) or "0") for p in importlib.metadata.version("protobuf").split(".")[:3])
+                if pb_parts < (7, 36, 1):
+                    missing = True
+            except Exception:
+                pass
         if missing:
             _pip_install(DIFFUSERS_IMAGE_PIP_DEPS)
-            _purge_modules(("diffusers", "transformers", "huggingface_hub", "accelerate", "peft"))
+            _purge_modules(("diffusers", "transformers", "huggingface_hub", "accelerate", "peft", "google.protobuf", "sentencepiece"))
         state["base"] = True
 
     if need_bnb and not state["bnb"]:
