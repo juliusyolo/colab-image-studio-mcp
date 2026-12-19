@@ -453,7 +453,7 @@ def _resolve_dtype(spec: Dict[str, Any], dtype_arg: str, rt: Dict[str, Any]):
     return torch.float16, "float16"
 
 
-def _resolve_offload(spec: Dict[str, Any], offload_arg: str, rt: Dict[str, Any]) -> str:
+def _resolve_offload(spec: Dict[str, Any], offload_arg: str, rt: Dict[str, Any], quant: str = "none") -> str:
     choice = (offload_arg or "auto").strip().lower()
     if choice in {"none", "model_cpu", "sequential_cpu"}:
         return choice
@@ -461,6 +461,8 @@ def _resolve_offload(spec: Dict[str, Any], offload_arg: str, rt: Dict[str, Any])
         return "none"
     vram = float(rt.get("gpu_vram_gb") or 16.0)
     tier = spec.get("size_tier", "medium")
+    if quant in {"bnb-4bit", "bnb-8bit"}:
+        return "none" if vram >= 75.0 else "model_cpu"
     if tier == "heavy":
         if vram >= 75.0:
             return "none"
@@ -676,9 +678,11 @@ def _load_diffusers_pipeline(
     if not repo_id:
         raise ValueError("`model_id` (Hugging Face repo ID) is required when `model='custom'`.")
 
+    vram = float(rt.get("gpu_vram_gb") or 16.0)
     quant = str(params.get("quantization") or "auto").strip().lower()
     if quant == "auto":
-        quant = "none"
+        # Auto-enable NF4 4-bit quantization on <=26 GB GPUs (L4/T4) for heavy 17B-32B models
+        quant = "bnb-4bit" if (spec.get("size_tier") == "heavy" and rt.get("cuda_available") and vram <= 26.0) else "none"
     need_bnb = quant in {"bnb-4bit", "bnb-8bit"}
     cls_name = _select_pipeline_class_name(spec, mode)
     _ensure_diffusers_deps(need_bnb=need_bnb, required_class=cls_name)
@@ -687,7 +691,7 @@ def _load_diffusers_pipeline(
     import torch  # type: ignore
 
     torch_dtype, dtype_label = _resolve_dtype(spec, str(params.get("dtype") or "auto"), rt)
-    offload = _resolve_offload(spec, str(params.get("offload_mode") or "auto"), rt)
+    offload = _resolve_offload(spec, str(params.get("offload_mode") or "auto"), rt, quant=quant)
     cache_dir = params.get("model_dir") or None
     llama_repo = str((params.get("extra_params") or {}).get("llama_repo_id") or "meta-llama/Meta-Llama-3.1-8B-Instruct")
 
@@ -739,13 +743,28 @@ def _load_diffusers_pipeline(
     if spec["family"] == "hidream":
         from transformers import LlamaForCausalLM, PreTrainedTokenizerFast  # type: ignore
 
-        print(f"[image-worker] Loading HiDream Llama-3.1 text_encoder_4 from {llama_repo}...", flush=True)
+        print(f"[image-worker] Loading HiDream Llama-3.1 text_encoder_4 from {llama_repo} (quant={quant})...", flush=True)
         tok4_kw: Dict[str, Any] = {}
         enc4_kw: Dict[str, Any] = {
             "output_hidden_states": True,
             "output_attentions": True,
             "torch_dtype": torch_dtype,
         }
+        if need_bnb:
+            try:
+                from transformers import BitsAndBytesConfig as TransformersBnbConfig  # type: ignore
+
+                enc4_kw["quantization_config"] = (
+                    TransformersBnbConfig(
+                        load_in_4bit=True,
+                        bnb_4bit_quant_type="nf4",
+                        bnb_4bit_compute_dtype=torch_dtype,
+                    )
+                    if quant == "bnb-4bit"
+                    else TransformersBnbConfig(load_in_8bit=True)
+                )
+            except Exception:
+                pass
         if cache_dir:
             tok4_kw["cache_dir"] = str(cache_dir)
             enc4_kw["cache_dir"] = str(cache_dir)
