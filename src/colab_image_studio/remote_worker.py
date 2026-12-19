@@ -62,7 +62,7 @@ MODEL_SPECS: Dict[str, Dict[str, Any]] = {
         "default_max_seq_len": 256,
         "res_divisor": 16,
         "prefer_bf16": True,
-        "size_tier": "medium",
+        "size_tier": "heavy",
     },
     "flux-1-dev": {
         "family": "flux1",
@@ -76,7 +76,7 @@ MODEL_SPECS: Dict[str, Dict[str, Any]] = {
         "default_max_seq_len": 512,
         "res_divisor": 16,
         "prefer_bf16": True,
-        "size_tier": "medium",
+        "size_tier": "heavy",
     },
     "flux-1-kontext-dev": {
         "family": "flux_kontext",
@@ -90,11 +90,12 @@ MODEL_SPECS: Dict[str, Dict[str, Any]] = {
         "default_max_seq_len": 512,
         "res_divisor": 16,
         "prefer_bf16": True,
-        "size_tier": "medium",
+        "size_tier": "heavy",
     },
     "flux-2-dev": {
         "family": "flux2",
         "repo_id": "black-forest-labs/FLUX.2-dev",
+        "repo_id_bnb_4bit": "diffusers/FLUX.2-dev-bnb-4bit",
         "pipeline_class": "Flux2Pipeline",
         "modes": ["t2i", "i2i_edit", "multi_ref"],
         "default_width": 1024,
@@ -158,7 +159,7 @@ MODEL_SPECS: Dict[str, Dict[str, Any]] = {
         "default_max_seq_len": 256,
         "res_divisor": 16,
         "prefer_bf16": True,
-        "size_tier": "medium",
+        "size_tier": "heavy",
     },
     "sd-3.5-large-turbo": {
         "family": "sd35",
@@ -172,7 +173,7 @@ MODEL_SPECS: Dict[str, Dict[str, Any]] = {
         "default_max_seq_len": 256,
         "res_divisor": 16,
         "prefer_bf16": True,
-        "size_tier": "medium",
+        "size_tier": "heavy",
     },
     "sd-3.5-medium": {
         "family": "sd35",
@@ -661,7 +662,9 @@ def _prune_orphaned_hf_blobs(hub_dir: Path) -> None:
                 continue
 
 
-def _ensure_disk_headroom(min_free_gb: float = 85.0, keep_substr: str = "") -> None:
+def _ensure_disk_headroom(
+    min_free_gb: float = 85.0, keep_substr: str = "", keep_substrs: Tuple[str, ...] = ()
+) -> None:
     """Prune oldest Hugging Face hub model caches (incl. HF 1.x shared hub/blobs) when Colab disk runs low."""
     target = "/content" if os.path.isdir("/content") else "."
     try:
@@ -673,9 +676,10 @@ def _ensure_disk_headroom(min_free_gb: float = 85.0, keep_substr: str = "") -> N
     hub_dir = Path(os.environ.get("HF_HUB_CACHE") or (Path.home() / ".cache" / "huggingface" / "hub"))
     if not hub_dir.is_dir():
         return
+    protected = [s.lower() for s in ((keep_substr,) + tuple(keep_substrs)) if s]
     candidates = [
         p for p in hub_dir.glob("models--*")
-        if not (keep_substr and keep_substr.lower() in p.name.lower())
+        if not any(sub in p.name.lower() for sub in protected)
     ]
     candidates.sort(key=lambda p: p.stat().st_mtime)
     for victim in candidates:
@@ -714,8 +718,18 @@ def _load_diffusers_pipeline(
     vram = float(rt.get("gpu_vram_gb") or 16.0)
     quant = str(params.get("quantization") or "auto").strip().lower()
     if quant == "auto":
-        # Auto-enable NF4 4-bit quantization on <=26 GB GPUs (L4/T4) for heavy 17B-32B models
-        quant = "bnb-4bit" if (spec.get("size_tier") == "heavy" and rt.get("cuda_available") and vram <= 26.0) else "none"
+        # Auto-enable NF4 4-bit quantization on <=26 GB GPUs (L4/T4) for heavy 8B-32B models,
+        # and on <=48 GB GPUs (L4/A100-40GB) for 32B+24B FLUX.2.
+        if spec["family"] == "flux2" and rt.get("cuda_available") and vram <= 48.0:
+            quant = "bnb-4bit"
+        elif spec.get("size_tier") == "heavy" and rt.get("cuda_available") and vram <= 26.0:
+            quant = "bnb-4bit"
+        else:
+            quant = "none"
+    prequantized_4bit = False
+    if quant == "bnb-4bit" and not params.get("model_id") and spec.get("repo_id_bnb_4bit"):
+        repo_id = str(spec["repo_id_bnb_4bit"])
+        prequantized_4bit = True
     need_bnb = quant in {"bnb-4bit", "bnb-8bit"}
     cls_name = _select_pipeline_class_name(spec, mode)
     _ensure_diffusers_deps(need_bnb=need_bnb, required_class=cls_name)
@@ -756,7 +770,7 @@ def _load_diffusers_pipeline(
     if hf_token:
         load_kwargs["token"] = hf_token
 
-    if need_bnb:
+    if need_bnb and not prequantized_4bit:
         try:
             from diffusers.quantizers import PipelineQuantizationConfig  # type: ignore
 
@@ -765,13 +779,42 @@ def _load_diffusers_pipeline(
                 if quant == "bnb-4bit"
                 else {"load_in_8bit": True}
             )
+            q_components = (
+                ["transformer", "unet", "text_encoder"]
+                if spec["family"] == "flux2"
+                else ["transformer", "unet"]
+            )
             load_kwargs["quantization_config"] = PipelineQuantizationConfig(
                 quant_backend="bitsandbytes_4bit" if quant == "bnb-4bit" else "bitsandbytes_8bit",
                 quant_kwargs=q_kwargs,
-                components_to_quantize=["transformer", "unet"],
+                components_to_quantize=q_components,
             )
         except Exception as exc:
             print(f"[image-worker] PipelineQuantizationConfig unavailable ({exc}); proceeding without quantization.", flush=True)
+
+    keep_repos: Tuple[str, ...] = (repo_id.replace("/", "--"),)
+    if spec["family"] == "hidream":
+        keep_repos = keep_repos + (llama_repo.replace("/", "--"),)
+    _ensure_disk_headroom(min_free_gb=90.0, keep_substrs=keep_repos)
+
+    if spec["family"] == "flux2" and prequantized_4bit:
+        # Load pre-quantized 4-bit Mistral-3 text_encoder & 32B DiT directly onto CPU RAM
+        # so initial load never spikes >22 GB VRAM; enable_model_cpu_offload swaps them cleanly.
+        from transformers import Mistral3ForConditionalGeneration  # type: ignore
+
+        sub_kw: Dict[str, Any] = {"torch_dtype": torch_dtype, "device_map": "cpu"}
+        if cache_dir:
+            sub_kw["cache_dir"] = str(cache_dir)
+        if hf_token:
+            sub_kw["token"] = hf_token
+        print(f"[image-worker] Loading pre-quantized 4-bit FLUX.2 text_encoder & transformer on CPU from {repo_id}...", flush=True)
+        load_kwargs["text_encoder"] = Mistral3ForConditionalGeneration.from_pretrained(
+            repo_id, subfolder="text_encoder", **sub_kw
+        )
+        dit_cls = getattr(diffusers, "Flux2Transformer2DModel", None) or getattr(diffusers, "AutoModel")
+        load_kwargs["transformer"] = dit_cls.from_pretrained(
+            repo_id, subfolder="transformer", **sub_kw
+        )
 
     if spec["family"] == "hidream":
         from transformers import LlamaForCausalLM, PreTrainedTokenizerFast  # type: ignore
@@ -807,7 +850,6 @@ def _load_diffusers_pipeline(
         load_kwargs["tokenizer_4"] = PreTrainedTokenizerFast.from_pretrained(llama_repo, **tok4_kw)
         load_kwargs["text_encoder_4"] = LlamaForCausalLM.from_pretrained(llama_repo, **enc4_kw)
 
-    _ensure_disk_headroom(min_free_gb=90.0, keep_substr=repo_id.replace("/", "--"))
     print(f"[image-worker] Loading {cls_name} from {repo_id} (dtype={dtype_label}, offload={offload}, quant={quant})...", flush=True)
     pipe = pipe_cls.from_pretrained(repo_id, **load_kwargs)
 
