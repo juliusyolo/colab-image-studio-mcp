@@ -16,6 +16,7 @@ from __future__ import annotations
 import builtins
 import gc
 import importlib
+import importlib.util
 import inspect
 import json
 import os
@@ -30,13 +31,14 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 RESULT_SENTINEL = "__COLAB_IMAGE_STUDIO_RESULT_JSON__:"
+os.environ.setdefault("HF_XET_HIGH_PERFORMANCE", "1")
 
 DIFFUSERS_IMAGE_PIP_DEPS = [
     "diffusers>=0.34.0",
     "transformers>=4.49.0",
     "accelerate>=1.0.0",
     "huggingface_hub>=0.30.0",
-    "hf_transfer>=0.1.8",
+    "hf_xet>=1.0.0",
     "safetensors>=0.4.5",
     "sentencepiece>=0.2.0",
     "protobuf>=4.25.0",
@@ -312,6 +314,14 @@ def _pip_install(packages: List[str]) -> None:
     _run_cmd(cmd)
 
 
+def _purge_modules(prefixes: Tuple[str, ...]) -> None:
+    """Drop previously imported packages so newly installed/upgraded wheels take effect in-process."""
+    for mod_name in list(sys.modules.keys()):
+        if any(mod_name == p or mod_name.startswith(p + ".") for p in prefixes):
+            sys.modules.pop(mod_name, None)
+    importlib.invalidate_caches()
+
+
 def _ensure_diffusers_deps(*, need_bnb: bool = False, required_class: Optional[str] = None) -> None:
     state = getattr(builtins, "__colab_image_deps_state__", None)
     if state is None:
@@ -319,24 +329,19 @@ def _ensure_diffusers_deps(*, need_bnb: bool = False, required_class: Optional[s
         setattr(builtins, "__colab_image_deps_state__", state)
 
     if not state["base"]:
-        try:
-            import accelerate  # noqa: F401
-            import diffusers  # noqa: F401
-            import peft  # noqa: F401
-            import PIL  # noqa: F401
-            import safetensors  # noqa: F401
-            import transformers  # noqa: F401
-        except Exception:
+        missing = any(
+            importlib.util.find_spec(pkg) is None
+            for pkg in ("accelerate", "diffusers", "peft", "PIL", "safetensors", "transformers", "sentencepiece")
+        )
+        if missing:
             _pip_install(DIFFUSERS_IMAGE_PIP_DEPS)
-            importlib.invalidate_caches()
+            _purge_modules(("diffusers", "transformers", "huggingface_hub", "accelerate", "peft"))
         state["base"] = True
 
     if need_bnb and not state["bnb"]:
-        try:
-            import bitsandbytes  # noqa: F401
-        except Exception:
+        if importlib.util.find_spec("bitsandbytes") is None:
             _pip_install(["bitsandbytes>=0.45.0"])
-            importlib.invalidate_caches()
+            _purge_modules(("bitsandbytes", "diffusers", "transformers"))
         state["bnb"] = True
 
     if required_class and required_class not in {"AutoPipeline", "AutoPipelineForText2Image", "Demo"}:
@@ -348,8 +353,8 @@ def _ensure_diffusers_deps(*, need_bnb: bool = False, required_class: Optional[s
                 flush=True,
             )
             _pip_install(["git+https://github.com/huggingface/diffusers.git", "transformers>=4.51.0"])
-            importlib.invalidate_caches()
-            importlib.reload(diffusers)
+            _purge_modules(("diffusers", "transformers"))
+            import diffusers  # type: ignore  # noqa: F401
             state["git_diffusers"] = True
 
 

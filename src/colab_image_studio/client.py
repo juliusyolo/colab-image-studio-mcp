@@ -508,7 +508,7 @@ class ColabImageClient:
                 "--env",
                 "PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True",
                 "--env",
-                "HF_HUB_ENABLE_HF_TRANSFER=1",
+                "HF_XET_HIGH_PERFORMANCE=1",
             ]
             tok = self.config.resolve_hf_token()
             if tok:
