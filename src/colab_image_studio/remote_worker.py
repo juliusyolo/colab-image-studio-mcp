@@ -27,6 +27,8 @@ import struct
 import subprocess
 import sys
 import time
+import urllib.parse
+import urllib.request
 import zlib
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
@@ -1133,6 +1135,72 @@ def _run_warmup(job: Dict[str, Any], rt: Dict[str, Any]) -> Dict[str, Any]:
     }
 
 
+def _materialize_remote_url(value: Optional[str], label: str, jid: str) -> Optional[str]:
+    if not value or not str(value).strip():
+        return None
+    raw = str(value).strip()
+    if not raw.lower().startswith(("http://", "https://")):
+        return raw
+    root = os.environ.get("COLAB_IMAGE_REMOTE_ROOT") or "/content/colab_image_studio_worker"
+    in_dir = Path(root) / "inputs"
+    in_dir.mkdir(parents=True, exist_ok=True)
+    ct_map = {
+        "image/png": ".png",
+        "image/jpeg": ".jpg",
+        "image/jpg": ".jpg",
+        "image/webp": ".webp",
+        "image/bmp": ".bmp",
+        "image/tiff": ".tiff",
+    }
+    valid_exts = {".png", ".jpg", ".jpeg", ".webp", ".bmp", ".tiff"}
+    last_exc: Optional[Exception] = None
+    data = b""
+    ctype = ""
+    for attempt in range(4):
+        req = urllib.request.Request(raw, headers={"User-Agent": "colab-image-studio/1.1.5"})
+        try:
+            with urllib.request.urlopen(req, timeout=120) as resp:
+                data = resp.read()
+                ctype = (resp.headers.get("Content-Type") or "").split(";")[0].strip().lower()
+            last_exc = None
+            break
+        except Exception as exc:
+            last_exc = exc
+            if attempt < 3:
+                time.sleep(1.5 * (attempt + 1))
+    if last_exc is not None:
+        raise RuntimeError(f"Colab worker failed to download {label} URL: {last_exc}") from last_exc
+    if not data:
+        raise RuntimeError(f"Colab worker downloaded empty {label} URL.")
+    ext = Path(urllib.parse.urlparse(raw).path).suffix.lower()
+    if ext not in valid_exts:
+        ext = ct_map.get(ctype, ".png")
+    dest = in_dir / f"{label}_{jid}{ext}"
+    dest.write_bytes(data)
+    print(f"[colab-image-studio] Downloaded {label} directly on Colab ({len(data)} bytes) -> {dest}", flush=True)
+    return str(dest)
+
+
+def _materialize_job_urls(job: Dict[str, Any]) -> Dict[str, Any]:
+    jid = str(job.get("job_id") or "job")
+    out = dict(job)
+    if out.get("ref_image_paths"):
+        refs = [
+            _materialize_remote_url(str(item), f"ref_{idx}", jid)
+            for idx, item in enumerate(out.get("ref_image_paths") or [])
+            if item
+        ]
+        refs = [r for r in refs if r]
+        out["ref_image_paths"] = refs
+        if refs:
+            out["ref_image_path"] = refs[0]
+    elif out.get("ref_image_path"):
+        out["ref_image_path"] = _materialize_remote_url(str(out["ref_image_path"]), "ref_0", jid)
+    if out.get("mask_image_path"):
+        out["mask_image_path"] = _materialize_remote_url(str(out["mask_image_path"]), "mask", jid)
+    return out
+
+
 def run_job(job: Dict[str, Any]) -> Dict[str, Any]:
     action = str(job.get("action") or "generate").strip().lower()
     rt = probe_runtime()
@@ -1141,7 +1209,7 @@ def run_job(job: Dict[str, Any]) -> Dict[str, Any]:
     if action == "warmup":
         return _run_warmup(job, rt)
     if action == "generate":
-        return _run_generate(job, rt)
+        return _run_generate(_materialize_job_urls(job), rt)
     raise ValueError(f"Unsupported worker action: {action}")
 
 

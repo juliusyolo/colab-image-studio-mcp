@@ -1,7 +1,7 @@
 {
   "schemaVersion": "1",
   "slug": "colab-image-studio",
-  "version": "1.1.4",
+  "version": "1.1.5",
   "name": "Colab Image Studio",
   "summary": "Universal one-click MCP service to run mainstream open-source AI image generation & editing models on Google Colab GPUs (FLUX.1/FLUX.2/Kontext, Qwen-Image/Edit, Z-Image-Turbo, SD 3.5, SDXL, HiDream-I1, and any Diffusers model).",
   "description": "Generate and edit high-resolution images (Text-to-Image, Image-to-Image, Instruction Editing, Multi-Ref Editing, and Mask Inpainting) on Google Colab GPUs from any environment (macOS, Linux, or Windows) with zero local cloning.\n\n### Supported Mainstream Open-Source Image Models\n- **FLUX Family**: `flux-1-schnell` (4-step Apache-2.0), `flux-1-dev`, `flux-1-kontext-dev` (instruction editing), `flux-2-dev` (32B multi-ref, auto 4-bit on L4/A100)\n- **Qwen-Image Family (Apache-2.0, ungated)**: `qwen-image` (bilingual Chinese & English typography/posters), `qwen-image-edit` (instruction editing)\n- **Z-Image (Apache-2.0, ungated)**: `z-image-turbo` (fast 6B 8-step T2I/I2I/Inpainting, T4-friendly)\n- **Stable Diffusion 3.5**: `sd-3.5-large`, `sd-3.5-large-turbo`, `sd-3.5-medium`\n- **Stable Diffusion XL (ungated)**: `sdxl-base` (T2I/I2I/Inpainting + full LoRA ecosystem)\n- **HiDream-I1**: `hidream-i1-full`, `hidream-i1-dev`, `hidream-i1-fast`\n- **Custom Diffusers Repo**: `custom` + any Hugging Face `model_id` (with LoRA weights, sampler/scheduler swapping, `true_cfg_scale`, `flow_shift`, `prompt_2`, `max_sequence_length`, batch `num_images` 1–4, `png`/`jpg`/`webp`, 4/8-bit quantization, CPU offload, and VAE/attention slicing).\n\n### One-Time Prerequisites\n1. Install [uv](https://docs.astral.sh/uv/) (`uvx` in PATH). `google-colab-cli` is bundled automatically.\n2. Sign in to Google Colab once in a terminal: `uvx --from google-colab-cli colab --auth oauth2 sessions`.\n3. Optional: provide a Hugging Face Read Token in `hfToken` for gated repos (`FLUX.1`, `FLUX.2-dev` bf16, `SD 3.5`, `HiDream-I1`). Ungated models (`Qwen-Image/Edit`, `Z-Image-Turbo`, `SDXL`, `FLUX.2-dev` 4-bit) work without a token.",
@@ -28,7 +28,7 @@
     "args": [
       "--quiet",
       "--from",
-      "git+https://github.com/juliusyolo/colab-image-studio-mcp@v1.1.4",
+      "git+https://github.com/juliusyolo/colab-image-studio-mcp@v1.1.5",
       "colab-image-studio-mcp"
     ],
     "env": {

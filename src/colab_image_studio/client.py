@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import contextlib
 import hashlib
+import ipaddress
 import json
 import os
 import re
@@ -12,10 +13,12 @@ import sys
 import tempfile
 import threading
 import time
+import urllib.parse
+import urllib.request
 import uuid
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Dict, Iterator, List, Optional, Sequence, Tuple
+from typing import Any, Dict, Iterator, List, Optional, Sequence, Tuple, Union
 
 from .config import ImageStudioConfig, normalize_gpu, normalize_tpu
 from .models import IMAGE_MODELS, list_models_payload, normalize_image_model
@@ -155,6 +158,80 @@ def _redact_args(args: List[str]) -> str:
 def _match_any(text: str, patterns: Tuple[str, ...]) -> bool:
     low = text.lower()
     return any(p in low for p in patterns)
+
+
+_IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".bmp", ".tiff"}
+_CT_TO_EXT = {
+    "image/png": ".png",
+    "image/jpeg": ".jpg",
+    "image/jpg": ".jpg",
+    "image/webp": ".webp",
+    "image/bmp": ".bmp",
+    "image/tiff": ".tiff",
+}
+
+
+def _is_remote_public_http_url(value: Optional[str]) -> bool:
+    if not value:
+        return False
+    raw = str(value).strip()
+    if not raw.lower().startswith(("http://", "https://")):
+        return False
+    host = (urllib.parse.urlparse(raw).hostname or "").lower()
+    if not host or host in {"localhost"} or host.endswith((".local", ".internal", ".localhost")):
+        return False
+    try:
+        ip = ipaddress.ip_address(host)
+        if (
+            ip.is_private
+            or ip.is_loopback
+            or ip.is_link_local
+            or ip.is_reserved
+            or ip.is_multicast
+            or ip.is_unspecified
+        ):
+            return False
+    except ValueError:
+        pass
+    return True
+
+
+def _resolve_image_input(value: Optional[str], label: str, tmpdir: Path, idx: int = 0) -> Optional[Union[Path, str]]:
+    if not value or not str(value).strip():
+        return None
+    raw = str(value).strip()
+    if _is_remote_public_http_url(raw):
+        return raw
+    if raw.lower().startswith(("http://", "https://")):
+        last_exc: Optional[Exception] = None
+        data = b""
+        ctype = ""
+        for attempt in range(4):
+            req = urllib.request.Request(raw, headers={"User-Agent": "colab-image-studio/1.1.5"})
+            try:
+                with urllib.request.urlopen(req, timeout=120) as resp:
+                    data = resp.read()
+                    ctype = (resp.headers.get("Content-Type") or "").split(";")[0].strip().lower()
+                last_exc = None
+                break
+            except Exception as exc:
+                last_exc = exc
+                if attempt < 3:
+                    time.sleep(1.5 * (attempt + 1))
+        if last_exc is not None:
+            raise ColabImageError(f"Failed to download {label} URL: {last_exc}") from last_exc
+        if not data:
+            raise ColabImageError(f"Downloaded {label} URL is empty.")
+        ext = Path(urllib.parse.urlparse(raw).path).suffix.lower()
+        if ext not in _IMAGE_EXTS:
+            ext = _CT_TO_EXT.get(ctype, ".png")
+        dest = tmpdir / f"{_sanitize_slug(label, 18)}_{idx}{ext}"
+        dest.write_bytes(data)
+        return dest
+    p = Path(os.path.expanduser(raw)).resolve()
+    if not p.is_file():
+        raise FileNotFoundError(f"{label} not found: {p}")
+    return p
 
 
 def _normalize_ext(output_format: Optional[str]) -> str:
@@ -533,7 +610,7 @@ class ColabImageClient:
                 timeout=90,
             )
         if need_up:
-            self._run_colab(["upload", "-s", name, str(wp), f"{self.config.remote_root}/worker.py"], timeout=120)
+            self._run_colab(["upload", "-s", name, str(wp), f"{self.config.remote_root}/worker.py"], timeout=120, retry_transient=True)
             st["remote_root"] = self.config.remote_root
             st["worker_sha256"] = whash
             st["synced_at"] = time.time()
@@ -698,26 +775,6 @@ class ColabImageClient:
 
         cmodel = normalize_image_model(model) if model is not None else self.config.default_model
 
-        local_refs: List[Path] = []
-        if ref_image:
-            p = Path(os.path.expanduser(ref_image)).resolve()
-            if not p.is_file():
-                raise FileNotFoundError(f"Reference image not found: {p}")
-            local_refs.append(p)
-        if ref_images:
-            for item in ref_images:
-                if not item:
-                    continue
-                p = Path(os.path.expanduser(str(item))).resolve()
-                if not p.is_file():
-                    raise FileNotFoundError(f"Reference image not found: {p}")
-                if p not in local_refs:
-                    local_refs.append(p)
-
-        mask_p = Path(os.path.expanduser(mask_image)).resolve() if mask_image else None
-        if mask_p and not mask_p.is_file():
-            raise FileNotFoundError(f"Mask image not found: {mask_p}")
-
         name = session_name or self.config.session_name
         cgpu = normalize_gpu(gpu) if gpu is not None else self.config.gpu
         allow_auto = self.config.auto_start if auto_start is None else auto_start
@@ -743,100 +800,123 @@ class ColabImageClient:
         remote_out = f"{self.config.remote_root}/outputs/{safe_name}"
 
         t0 = time.time()
-        with self._session_lock(name):
-            recreated = False
-            if not self.session_exists(name):
-                if not allow_auto:
-                    raise ColabImageError(f"Session '{name}' is not active and auto_start is disabled.")
-                self._start_unlocked(
-                    name=name,
-                    gpu=cgpu,
-                    tpu=self.config.tpu,
-                    high_mem=self.config.high_mem,
-                    warmup=False,
-                    model=cmodel,
-                    params=merged,
-                    force_recreate=False,
-                )
-                recreated = True
+        with tempfile.TemporaryDirectory(prefix="colab_image_refs_") as ref_tmp:
+            ref_tmp_p = Path(ref_tmp)
+            local_refs: List[Union[Path, str]] = []
+            seen_raw: List[str] = []
+            if ref_image:
+                seen_raw.append(str(ref_image).strip())
+            if ref_images:
+                for item in ref_images:
+                    s = str(item).strip() if item else ""
+                    if s and s not in seen_raw:
+                        seen_raw.append(s)
+            for idx, raw_ref in enumerate(seen_raw):
+                rp = _resolve_image_input(raw_ref, "Reference image", ref_tmp_p, idx=idx)
+                if rp and rp not in local_refs:
+                    local_refs.append(rp)
+            mask_p = _resolve_image_input(mask_image, "Mask image", ref_tmp_p, idx=99)
 
-            remote_res: Optional[Dict[str, Any]] = None
-            last_err: Optional[Exception] = None
-            for attempt in range(2):
-                try:
-                    if not recreated and attempt == 0:
-                        self._ensure_worker(name, force=False)
-                    r_refs: List[str] = []
-                    for idx, rp in enumerate(local_refs):
-                        r_path = f"{self.config.remote_root}/inputs/ref_{jid}_{idx}{rp.suffix or '.png'}"
-                        self._run_colab(["upload", "-s", name, str(rp), r_path], timeout=120, retry_transient=True)
-                        r_refs.append(r_path)
-                    r_mask = None
-                    if mask_p:
-                        r_mask = f"{self.config.remote_root}/inputs/mask_{jid}{mask_p.suffix or '.png'}"
-                        self._run_colab(["upload", "-s", name, str(mask_p), r_mask], timeout=120, retry_transient=True)
-
-                    remote_res = self._execute_worker(
-                        name,
-                        {
-                            "action": "generate",
-                            "job_id": jid,
-                            "model": cmodel,
-                            "prompt": prompt,
-                            "ref_image_path": r_refs[0] if r_refs else None,
-                            "ref_image_paths": r_refs,
-                            "mask_image_path": r_mask,
-                            "output_path": remote_out,
-                            "params": merged,
-                            "reload_model": reload_model,
-                        },
-                        wall_timeout=self.config.job_wall_timeout,
+            with self._session_lock(name):
+                recreated = False
+                if not self.session_exists(name):
+                    if not allow_auto:
+                        raise ColabImageError(f"Session '{name}' is not active and auto_start is disabled.")
+                    self._start_unlocked(
+                        name=name,
+                        gpu=cgpu,
+                        tpu=self.config.tpu,
+                        high_mem=self.config.high_mem,
+                        warmup=False,
+                        model=cmodel,
+                        params=merged,
+                        force_recreate=False,
                     )
-                    break
-                except ColabImageError as exc:
-                    last_err = exc
-                    is_worker = str(exc).startswith("Remote image worker error:")
-                    if (
-                        attempt == 0
-                        and allow_auto
-                        and not is_worker
-                        and _match_any(f"{exc}\n{exc.stdout}\n{exc.stderr}", _STALE_PATTERNS)
-                    ):
-                        self._start_unlocked(
-                            name=name,
-                            gpu=cgpu,
-                            tpu=self.config.tpu,
-                            high_mem=self.config.high_mem,
-                            warmup=False,
-                            model=cmodel,
-                            params=merged,
-                            force_recreate=True,
+                    recreated = True
+
+                remote_res: Optional[Dict[str, Any]] = None
+                last_err: Optional[Exception] = None
+                for attempt in range(2):
+                    try:
+                        if not recreated and attempt == 0:
+                            self._ensure_worker(name, force=False)
+                        r_refs: List[str] = []
+                        for idx, rp in enumerate(local_refs):
+                            if isinstance(rp, str):
+                                r_refs.append(rp)
+                            else:
+                                r_path = f"{self.config.remote_root}/inputs/ref_{jid}_{idx}{rp.suffix or '.png'}"
+                                self._run_colab(["upload", "-s", name, str(rp), r_path], timeout=120, retry_transient=True)
+                                r_refs.append(r_path)
+                        r_mask = None
+                        if mask_p:
+                            if isinstance(mask_p, str):
+                                r_mask = mask_p
+                            else:
+                                r_mask = f"{self.config.remote_root}/inputs/mask_{jid}{mask_p.suffix or '.png'}"
+                                self._run_colab(["upload", "-s", name, str(mask_p), r_mask], timeout=120, retry_transient=True)
+
+                        remote_res = self._execute_worker(
+                            name,
+                            {
+                                "action": "generate",
+                                "job_id": jid,
+                                "model": cmodel,
+                                "prompt": prompt,
+                                "ref_image_path": r_refs[0] if r_refs else None,
+                                "ref_image_paths": r_refs,
+                                "mask_image_path": r_mask,
+                                "output_path": remote_out,
+                                "params": merged,
+                                "reload_model": reload_model,
+                            },
+                            wall_timeout=self.config.job_wall_timeout,
                         )
-                        recreated = True
-                        continue
-                    raise
+                        break
+                    except ColabImageError as exc:
+                        last_err = exc
+                        is_worker = str(exc).startswith("Remote image worker error:")
+                        if (
+                            attempt == 0
+                            and allow_auto
+                            and not is_worker
+                            and _match_any(f"{exc}\n{exc.stdout}\n{exc.stderr}", _STALE_PATTERNS)
+                        ):
+                            self._start_unlocked(
+                                name=name,
+                                gpu=cgpu,
+                                tpu=self.config.tpu,
+                                high_mem=self.config.high_mem,
+                                warmup=False,
+                                model=cmodel,
+                                params=merged,
+                                force_recreate=True,
+                            )
+                            recreated = True
+                            continue
+                        raise
 
-            if remote_res is None:
-                raise last_err or ColabImageError("Image generation failed unexpectedly.")
+                if remote_res is None:
+                    raise last_err or ColabImageError("Image generation failed unexpectedly.")
 
-            remote_paths = remote_res.get("output_paths")
-            if not isinstance(remote_paths, list) or not remote_paths:
-                remote_paths = [str(remote_res.get("output_path") or remote_out)]
+                remote_paths = remote_res.get("output_paths")
+                if not isinstance(remote_paths, list) or not remote_paths:
+                    remote_paths = [str(remote_res.get("output_path") or remote_out)]
 
-            local_paths: List[Path] = []
-            for r_file in remote_paths:
-                fname = os.path.basename(str(r_file))
-                dest = out_dir / fname
-                self._run_colab(["download", "-s", name, str(r_file), str(dest)], timeout=300, retry_transient=True)
-                if not dest.is_file() or dest.stat().st_size == 0:
-                    raise ColabImageError(f"Downloaded image is missing or empty: {dest}")
-                local_paths.append(dest)
+                local_paths: List[Path] = []
+                for r_file in remote_paths:
+                    fname = os.path.basename(str(r_file))
+                    dest = out_dir / fname
+                    self._run_colab(["download", "-s", name, str(r_file), str(dest)], timeout=300, retry_transient=True)
+                    if not dest.is_file() or dest.stat().st_size == 0:
+                        raise ColabImageError(f"Downloaded image is missing or empty: {dest}")
+                    local_paths.append(dest)
 
-            stopped = False
-            if stop_after:
-                self._run_colab(["stop", "-s", name], check=False, timeout=60)
-                self._clear_sync(name)
-                stopped = True
+                stopped = False
+                if stop_after:
+                    self._run_colab(["stop", "-s", name], check=False, timeout=60)
+                    self._clear_sync(name)
+                    stopped = True
 
         sizes = [p.stat().st_size for p in local_paths]
         return {
