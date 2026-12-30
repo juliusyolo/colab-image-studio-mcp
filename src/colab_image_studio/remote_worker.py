@@ -1,7 +1,7 @@
 """Remote multi-model image worker executed inside a persistent Google Colab kernel.
 
 Supports mainstream open-source image generation & editing models:
-  - FLUX family (`flux-1-schnell`, `flux-1-dev`, `flux-1-kontext-dev`, `flux-2-dev`)
+  - FLUX family (`flux-1-schnell`, `flux-1-dev`, `flux-1-kontext-dev`, `flux-2-dev`, `flux-2-klein-4b`)
   - Qwen-Image family (`qwen-image`, `qwen-image-edit`)
   - Z-Image (`z-image-turbo`)
   - Stable Diffusion 3.5 (`sd-3.5-large`, `sd-3.5-large-turbo`, `sd-3.5-medium`)
@@ -107,6 +107,19 @@ MODEL_SPECS: Dict[str, Dict[str, Any]] = {
         "res_divisor": 16,
         "prefer_bf16": True,
         "size_tier": "heavy",
+    },
+    "flux-2-klein-4b": {
+        "family": "flux2_klein",
+        "repo_id": "black-forest-labs/FLUX.2-klein-4B",
+        "pipeline_class": "Flux2KleinPipeline",
+        "modes": ["t2i", "i2i_edit", "multi_ref"],
+        "default_width": 1024,
+        "default_height": 1024,
+        "default_steps": 4,
+        "default_guidance": 1.0,
+        "res_divisor": 16,
+        "prefer_bf16": True,
+        "size_tier": "light",
     },
     "qwen-image": {
         "family": "qwen_image",
@@ -948,7 +961,7 @@ def _run_generate(job: Dict[str, Any], rt: Dict[str, Any]) -> Dict[str, Any]:
             raise ValueError("Inpainting requires `ref_image` alongside `mask_image`.")
         mode = "inpaint"
     elif ref_paths:
-        if family in {"flux_kontext", "qwen_image_edit", "flux2"}:
+        if family in {"flux_kontext", "qwen_image_edit", "flux2", "flux2_klein"}:
             mode = "multi_ref" if len(ref_paths) > 1 else "i2i_edit"
         else:
             mode = "i2i"
@@ -1157,7 +1170,7 @@ def _materialize_remote_url(value: Optional[str], label: str, jid: str) -> Optio
     data = b""
     ctype = ""
     for attempt in range(4):
-        req = urllib.request.Request(raw, headers={"User-Agent": "colab-image-studio/1.1.5"})
+        req = urllib.request.Request(raw, headers={"User-Agent": "colab-image-studio/1.2.0"})
         try:
             with urllib.request.urlopen(req, timeout=120) as resp:
                 data = resp.read()

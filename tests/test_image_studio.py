@@ -169,13 +169,17 @@ sys.exit(2)
 
 
 class ImageStudioUnitTests(unittest.TestCase):
-    def test_all_16_presets_and_aliases(self) -> None:
-        self.assertEqual(len(IMAGE_MODELS), 16)
+    def test_all_17_presets_and_aliases(self) -> None:
+        self.assertEqual(len(IMAGE_MODELS), 17)
         self.assertEqual(set(IMAGE_MODELS.keys()), set(remote_worker.MODEL_SPECS.keys()))
         self.assertEqual(normalize_image_model(None), "z-image-turbo")
         self.assertEqual(normalize_image_model("flux"), "flux-1-schnell")
         self.assertEqual(normalize_image_model("kontext"), "flux-1-kontext-dev")
         self.assertEqual(normalize_image_model("flux2"), "flux-2-dev")
+        self.assertEqual(normalize_image_model("flux2-klein"), "flux-2-klein-4b")
+        self.assertEqual(normalize_image_model("klein-4b"), "flux-2-klein-4b")
+        self.assertFalse(IMAGE_MODELS["flux-2-klein-4b"]["gated"])
+        self.assertEqual(IMAGE_MODELS["flux-2-klein-4b"]["license"], "Apache-2.0")
         self.assertEqual(normalize_image_model("qwen"), "qwen-image")
         self.assertEqual(normalize_image_model("qwen-edit"), "qwen-image-edit")
         self.assertEqual(normalize_image_model("zimage"), "z-image-turbo")
@@ -247,6 +251,14 @@ class ImageStudioUnitTests(unittest.TestCase):
         self.assertEqual(
             remote_worker._select_pipeline_class_name(remote_worker.MODEL_SPECS["flux-2-dev"], "multi_ref"),
             "Flux2Pipeline",
+        )
+        self.assertEqual(
+            remote_worker._select_pipeline_class_name(remote_worker.MODEL_SPECS["flux-2-klein-4b"], "t2i"),
+            "Flux2KleinPipeline",
+        )
+        self.assertEqual(
+            remote_worker._select_pipeline_class_name(remote_worker.MODEL_SPECS["flux-2-klein-4b"], "multi_ref"),
+            "Flux2KleinPipeline",
         )
         self.assertEqual(
             remote_worker._select_pipeline_class_name(remote_worker.MODEL_SPECS["z-image-turbo"], "i2i"),

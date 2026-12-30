@@ -12,6 +12,7 @@ Universal, zero-clone, cross-platform (macOS / Linux / Windows) **MCP Server** &
 | `flux-1-dev` | `black-forest-labs/FLUX.1-dev` | T2I, I2I | 1024×1024 | 28 / 3.5 | FLUX.1 Non-Commercial | Gated | A100, H100, L4 |
 | `flux-1-kontext-dev` | `black-forest-labs/FLUX.1-Kontext-dev` | Instruction Edit | 1024×1024 | 28 / 2.5 | FLUX.1 Non-Commercial | Gated | A100, H100, L4 |
 | `flux-2-dev` | `black-forest-labs/FLUX.2-dev` | T2I, Edit, Multi-Ref | 1024×1024 | 28 / 4.0 | FLUX Non-Commercial | Gated | H100, A100 |
+| `flux-2-klein-4b` | `black-forest-labs/FLUX.2-klein-4B` | T2I, Edit, Multi-Ref | 1024×1024 | 4 / 1.0 | Apache-2.0 | Not needed | T4, L4, A100, H100 |
 | `qwen-image` | `Qwen/Qwen-Image` | T2I (Bilingual ZH/EN) | 1328×1328 | 40 / 4.0 (`true_cfg=4.0`) | Apache-2.0 | Not needed | A100, H100, L4 |
 | `qwen-image-edit` | `Qwen/Qwen-Image-Edit` | Instruction Edit | 1024×1024 | 40 / 4.0 (`true_cfg=4.0`) | Apache-2.0 | Not needed | A100, H100, L4 |
 | `z-image-turbo` | `Tongyi-MAI/Z-Image-Turbo` | T2I, I2I, Inpaint | 1024×1024 | 8 / 0.0 | Apache-2.0 | Not needed | T4, L4, A100, H100 |
@@ -62,7 +63,7 @@ Universal, zero-clone, cross-platform (macOS / Linux / Windows) **MCP Server** &
       "args": [
         "--quiet",
         "--from",
-        "git+https://github.com/juliusyolo/colab-image-studio-mcp@v1.0.0",
+        "git+https://github.com/juliusyolo/colab-image-studio-mcp@v1.2.0",
         "colab-image-studio-mcp"
       ],
       "env": {
@@ -78,8 +79,8 @@ Universal, zero-clone, cross-platform (macOS / Linux / Windows) **MCP Server** &
 ### CLI Usage
 
 ```bash
-# List all 16 built-in models
-uvx --from git+https://github.com/juliusyolo/colab-image-studio-mcp@v1.0.0 colab-image-studio models
+# List all 17 built-in models
+uvx --from git+https://github.com/juliusyolo/colab-image-studio-mcp@v1.2.0 colab-image-studio models
 
 # Check Colab auth & Compute Units balance (0 CU)
 uvx --from git+https://github.com/juliusyolo/colab-image-studio-mcp@v1.0.0 colab-image-studio doctor

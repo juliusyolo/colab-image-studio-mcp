@@ -1,6 +1,6 @@
 """Universal Zero-Dependency Stdio MCP Server for Colab Image Studio.
 
-Supports FLUX.1 (schnell / dev / Kontext), FLUX.2-dev, Qwen-Image & Qwen-Image-Edit,
+Supports FLUX.1 (schnell / dev / Kontext), FLUX.2 (dev / klein-4B), Qwen-Image & Qwen-Image-Edit,
 Z-Image-Turbo, Stable Diffusion 3.5 (Large / Large Turbo / Medium), SDXL 1.0 Base,
 HiDream-I1 (Full / Dev / Fast), and arbitrary Hugging Face Diffusers image repos on Google Colab GPUs.
 """
@@ -24,7 +24,7 @@ DEFAULT_PROTOCOL_VERSION = "2024-11-05"
 
 SERVER_INSTRUCTIONS = (
     "Colab Image Studio generates and edits high-resolution images on Google Colab GPUs using mainstream open-source models:\n"
-    "- FLUX family: `flux-1-schnell` (4-step ungated Apache-2.0), `flux-1-dev`, `flux-1-kontext-dev` (instruction editing), `flux-2-dev` (32B multi-ref)\n"
+    "- FLUX family: `flux-1-schnell` (4-step Apache-2.0), `flux-1-dev`, `flux-1-kontext-dev` (instruction editing), `flux-2-dev` (32B multi-ref), `flux-2-klein-4b` (4B ungated Apache-2.0 sub-second T2I & multi-ref editing)\n"
     "- Qwen-Image family (ungated Apache-2.0): `qwen-image` (bilingual Chinese/English text & posters), `qwen-image-edit` (instruction editing)\n"
     "- Z-Image (ungated Apache-2.0): `z-image-turbo` (fast 6B 8-step T2I/I2I/Inpaint, T4-friendly)\n"
     "- Stable Diffusion 3.5: `sd-3.5-large`, `sd-3.5-large-turbo`, `sd-3.5-medium`\n"
@@ -139,7 +139,7 @@ TOOL_DEFINITIONS: List[Dict[str, Any]] = [
                 "ref_images": {
                     "type": "array",
                     "items": {"type": "string"},
-                    "description": "Optional list of local reference image paths for multi-reference editing (e.g. FLUX.2-dev).",
+                    "description": "Optional list of local reference image paths for multi-reference editing (e.g. FLUX.2-dev, FLUX.2-klein-4B).",
                 },
                 "mask_image": {"type": "string", "description": "Optional local path to white-on-black mask image for inpainting (requires ref_image)."},
                 "strength": {"type": "number", "minimum": 0.0, "maximum": 1.0, "description": "Denoising strength for I2I / inpainting (default 0.75)."},
